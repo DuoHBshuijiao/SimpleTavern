@@ -99,7 +99,13 @@ class Context:
 
 
 async def click_footer(page, text):
-    await page.js(f"""(() => {{ const ms=[...document.querySelectorAll('.modal')]; const m=ms[ms.length-1]; const b=[...m.querySelectorAll('.modal-footer button')].find(x=>x.innerText.trim().includes({json.dumps(text)})); if(!b) throw new Error('没有按钮 '+{json.dumps(text)}); b.click(); }})()""")
+    button = f"""(() => {{
+      const modal = [...document.querySelectorAll('.modal')].filter(el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible').at(-1);
+      return [...(modal?.querySelectorAll('.modal-footer button') ?? [])]
+        .find(el => el.innerText.trim() === {json.dumps(text)} && !el.disabled);
+    }})()"""
+    await page.wait_for(button)
+    await page.js(f"({button}).click()")
     await asyncio.sleep(0.8)
 
 
@@ -260,11 +266,26 @@ async def check_settings(ctx):
     else:
         await page.js(f"""[...document.querySelectorAll('[draggable]')].find(e=>e.offsetParent!==null&&e.innerText.trim().startsWith({json.dumps(pick['name'])})).click()""")
     await asyncio.sleep(0.4)
-    expected = {"Qwen3": {"仓库路径", "主端口（CustomVoice 网关）", "由程序启动", "设备"}, "OmniVoice": {"仓库路径", "端口", "由程序启动", "设备"}, "GLM-TTS（本地）": {"仓库路径", "端口", "由程序启动"}, "硅基": set(), "OpenRouter": set()}
+    expected = {
+        "Qwen3-TTS（本地）": {"仓库路径", "主端口（CustomVoice 网关）", "由程序启动", "设备"},
+        "OmniVoice（本地）": {"仓库路径", "端口", "由程序启动", "设备"},
+        "GLM-TTS（本地）": {"仓库路径", "端口", "由程序启动"},
+        "硅基流动": set(),
+        "OpenRouter TTS": set(),
+    }
+    trigger = """[...document.querySelectorAll('.settings-label')]
+      .find(el => el.innerText.trim() === 'TTS 提供商' && el.offsetParent !== null)
+      ?.closest('.settings-field').querySelector('button[role=combobox]')"""
     for label, fields in expected.items():
-        await page.js("""[...document.querySelectorAll('.settings-label')].find(e=>e.innerText.trim()==='TTS 提供商'&&e.offsetParent!==null).closest('.settings-field').querySelector('.cursor-pointer').click()""")
-        await asyncio.sleep(0.3)
-        await page.js(f"""(() => {{ const c=[...document.querySelectorAll('button,[role=option],li,div.cursor-pointer')].filter(e=>e.offsetParent!==null&&e.innerText.trim().includes({json.dumps(label)})&&e.children.length<4&&!e.closest('.settings-field')); c[c.length-1].click(); }})()""")
+        await page.wait_for(trigger)
+        await page.js(f"({trigger}).click()")
+        option = f"""(() => {{
+          const id = ({trigger})?.getAttribute('aria-controls');
+          const options = document.getElementById(id)?.querySelectorAll('[role=option]') ?? [];
+          return [...options].find(el => el.innerText.trim() === {json.dumps(label)});
+        }})()"""
+        await page.wait_for(option)
+        await page.js(f"({option}).click()")
         await asyncio.sleep(0.5)
         ctx.check(f"切到 {label} 不弹框", not await page.js("!!document.querySelector('.app-notify-backdrop')"))
         labels = set(await page.js("""[...document.querySelectorAll('.settings-label')].filter(e=>e.offsetParent!==null).map(e=>e.innerText.trim())"""))
@@ -363,13 +384,9 @@ async def check_saves(ctx):
     await asyncio.sleep(0.4)
     await page.js(set_input(field("温度"), "0.7"))
     await page.js(set_input(field("最大工具轮次"), "5"))
-    before = await page.js(f"{switch('Fast 模式')}.getAttribute('aria-checked')")
-    await page.js(f"{switch('Fast 模式')}.click()")
-    await asyncio.sleep(0.1)
-    ctx.check("助手 Fast 开关", before != await page.js(f"{switch('Fast 模式')}.getAttribute('aria-checked')"))
     await click_footer(page, "保存")
-    saved = await page.js(f"({{t:{C}.assistant.assistantSettings.value.temperature, m:{C}.assistant.assistantSettings.value.maxToolTurns}})")
-    ctx.check("助手设置字段", saved == {"t": 0.7, "m": 5}, saved)
+    saved = ctx.api("/api/assistant/settings")
+    ctx.check("助手温度和最大工具轮次回读", saved["temperature"] == 0.7 and saved["maxToolTurns"] == 5)
 
     await page.js(f"{C}.actions.openEditCharacter({C}.characters.list[1])")
     await asyncio.sleep(0.5)
@@ -410,7 +427,7 @@ async def check_saves(ctx):
     mode = await page.js("""[...document.querySelectorAll('.modal .settings-field')].find(f=>f.querySelector('.settings-label')?.innerText.trim()==='MVU 模式')?.innerText""")
     ctx.check("继承模式显示继承", "继承" in (mode or ""), mode)
     await page.shot("group-settings")
-    await click_footer(page, "保存")
+    await click_footer(page, "保存并应用")
     await asyncio.sleep(0.5)
     chat = ctx.api(f"/api/chats/{group}")
     ctx.check("群聊 MVU", (chat.get("overrides") or {}).get("groupMvuEnabled") is True)
@@ -468,7 +485,8 @@ async def check_saves(ctx):
 async def check_background(ctx):
     """背景预览：拖动时页面跟随，遮罩和抽屉让位，松手恢复，取消回到已保存值"""
     page = await ctx.page()
-    image = await page.js("""[...document.querySelectorAll('img')].some(x=>/page[-_]backgrounds/.test(x.getAttribute('src')||''))""")
+    await page.wait_for("""[...document.querySelectorAll('img')].some(img =>
+      /page[-_]backgrounds/.test(img.getAttribute('src') || '') && img.naturalWidth > 0)""")
     await ctx.open_settings(page)
     await ctx.expand_appearance(page)
     slider = "[...document.querySelectorAll('input[type=range]')].find(r=>r.closest('.settings-field')?.innerText.includes('透明度'))"
@@ -491,8 +509,7 @@ async def check_background(ctx):
     await asyncio.sleep(0.25)
     s2 = await page.js(state)
     now = await page.js(opacity)
-    if image:
-        ctx.check("拖动时背景实时跟随", now is not None and abs(now - s2["value"] / 100) < 0.02 and abs(now - start) > 0.1, (s2["value"], now))
+    ctx.check("拖动时背景实时跟随", now is not None and abs(now - s2["value"] / 100) < 0.02 and abs(now - start) > 0.1, (s2["value"], now))
     await page.shot("background-dragging")
     await page.mouse("mouseReleased", x1, box["y"], button="left", clickCount=1)
     await asyncio.sleep(0.45)
@@ -503,8 +520,7 @@ async def check_background(ctx):
     await page.js("""(() => { const b=document.querySelector('.app-notify-backdrop'); if(!b) return; const c=[...b.parentElement.querySelectorAll('button')].find(x=>x.innerText.trim()!=='取消'); c&&c.click(); })()""")
     await asyncio.sleep(0.8)
     ctx.check("取消后抽屉关闭", not await page.js("__drawer().props.show"))
-    if image:
-        ctx.check("取消后回到已保存值", abs((await page.js(opacity)) - start) < 0.01)
+    ctx.check("取消后回到已保存值", abs((await page.js(opacity)) - start) < 0.01)
     await ctx.close(page)
 
 

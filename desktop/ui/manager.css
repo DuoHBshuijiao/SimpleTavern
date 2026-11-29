@@ -65,6 +65,15 @@ main > :is(section, details, form) {
   background: var(--color-glass-l3);
 }
 
+#dataWarning {
+  color: var(--color-warning-text);
+  background: var(--color-warning-bg);
+  border-color: var(--color-warning-hover);
+}
+
+#dataWarningText { font-size: var(--app-text-base) }
+#dataNote { color: var(--color-text-muted) }
+
 .row, .filters, form, .actions, .update-status {
   display: flex;
   align-items: center;

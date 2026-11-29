@@ -68,6 +68,7 @@ async def run(args):
     token = secrets.token_urlsafe(32)
     gate = WorkGate()
     update = {"phase": "idle", "version": args.version, "message": ""}
+    folders = {}
     commands = asyncio.Queue()
     loop = asyncio.get_running_loop()
 
@@ -82,7 +83,7 @@ async def run(args):
     @app.get("/api/desktop/state")
     async def desktop_state(request: Request):
         require_page(request)
-        return JSONResponse({**update, "session": token, "draining": gate.draining},
+        return JSONResponse({**update, "session": token, "draining": gate.draining, "folders": folders},
                             headers={"Cache-Control": "no-store"})
 
     def require_page(request):
@@ -92,15 +93,26 @@ async def run(args):
                 or request.headers.get("origin", origin) != origin):
             raise HTTPException(403, "请从当前酒馆页面操作")
 
-    @app.post("/api/desktop/update/{action}")
-    async def update_action(action: str, request: Request):
+    def require_session(request):
         require_page(request)
         if request.headers.get("origin") != origin or not secrets.compare_digest(
                 request.headers.get("x-desktop-session", ""), token):
-            raise HTTPException(403, "请重新检查更新")
+            raise HTTPException(403, "请刷新页面后重试")
+
+    @app.post("/api/desktop/update/{action}")
+    async def update_action(action: str, request: Request):
+        require_session(request)
         if action not in ("check", "download", "restart", "cancel"):
             raise HTTPException(404)
         emit("update_action", action=action)
+        return {"ok": True}
+
+    @app.post("/api/desktop/open-folder/{folder}")
+    async def open_folder(folder: str, request: Request):
+        require_session(request)
+        if folder not in ("data_folder", "extensions_folder", "misplaced_folder"):
+            raise HTTPException(404)
+        emit("open_folder", folder=folder)
         return {"ok": True}
 
     # Old open tabs must never be able to launch the source-tree installer.
@@ -170,6 +182,8 @@ async def run(args):
             action = command.get("action")
             if action == "update_state":
                 update = command["state"]
+            elif action == "folder_state":
+                folders = command["state"]
             elif action == "drain":
                 gate.draining = True
                 draining.set()

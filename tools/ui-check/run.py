@@ -260,6 +260,20 @@ def build_sandbox(source, data_dir, mock_url):
             json.dump(chat, f, ensure_ascii=False, indent=2)
         fixtures[name] = chat["id"]
 
+    # 背景拖动检查需要一张可见的静态图片，与来源目录的壁纸设置无关。
+    background_name = "ui-check-background.png"
+    backgrounds = os.path.join(data_dir, "page_backgrounds")
+    os.makedirs(backgrounds, exist_ok=True)
+    shutil.copyfile(os.path.join(REPO, "desktop", "icons", "icon.png"), os.path.join(backgrounds, background_name))
+    settings_path = os.path.join(data_dir, "settings.json")
+    settings = {}
+    if os.path.isfile(settings_path):
+        with open(settings_path, encoding="utf-8") as file:
+            settings = json.load(file)
+    settings.update(pageBackgroundImage=background_name, pageBackgroundOpacity=0.5, webgpuBackgroundEnabled=False)
+    with open(settings_path, "w", encoding="utf-8") as file:
+        json.dump(settings, file, ensure_ascii=False, indent=2)
+
     # 阅读字体需要一个字体文件
     fonts_dir = os.path.join(data_dir, "fonts")
     os.makedirs(fonts_dir, exist_ok=True)

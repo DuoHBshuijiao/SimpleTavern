@@ -82,6 +82,12 @@ function render(next) {
   el('status').textContent=phases[p]||phases.loading
   el('detail').textContent=state.detail||''
   el('trayTip').hidden=!state.trayTip
+  const folders = state.folders || {}
+  const warning = folders.misplacedData || ''
+  el('folders').hidden = !state.folders
+  el('dataWarning').hidden = !warning
+  if (el('dataWarningText').textContent !== warning) el('dataWarningText').textContent = warning
+  el('dataNote').textContent = folders.dataNote || ''
   el('address').hidden=p!=='running'
   el('url').textContent=state.url||''
   el('serviceState').textContent=({running:'运行中',first:'待启动',failed:'失败',starting:'启动中',stopped:'已停止',waiting:'等待中',stopping:'停止中'})[p]||'准备中'
@@ -98,9 +104,11 @@ function render(next) {
   voiceRows(); logView()
   const u=state.update||{}
   el('version').textContent=u.version?'v'+u.version:''
-  el('updateMessage').textContent=u.message||''
+  const updateBlocked = u.phase === 'ready' && Boolean(warning)
+  el('updateMessage').textContent = updateBlocked ? '更新已暂停' : u.message || ''
   const up=({available:['退出时更新','download'],ready:['立即重启更新','restart'],waiting:['取消重启','cancel'],idle:['检查更新','check'],error:['重试检查','check']})[u.phase]
   bind('update',up?.[0],()=>act(up[1]))
+  el('update').disabled = updateBlocked
 }
 async function tick() {
   try {render(await invoke('snapshot'))}

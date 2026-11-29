@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod appearance;
+mod install_data;
 mod manager;
 mod profile;
 mod service;
@@ -247,7 +248,21 @@ fn main() {
             let show = MenuItem::with_id(app, "show", "显示管理器", true, None::<&str>)?;
             let open = MenuItem::with_id(app, "open", "打开聊天", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "quit", "退出并停止服务", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &open, &exit])?;
+            let data = MenuItem::with_id(
+                app,
+                "data_folder",
+                "打开数据目录",
+                location.is_ok(),
+                None::<&str>,
+            )?;
+            let extensions = MenuItem::with_id(
+                app,
+                "extensions_folder",
+                "打开扩展目录",
+                location.is_ok(),
+                None::<&str>,
+            )?;
+            let menu = Menu::with_items(app, &[&show, &open, &data, &extensions, &exit])?;
             TrayIconBuilder::new()
                 .tooltip("SimpleTavern 服务管理器")
                 .menu(&menu)

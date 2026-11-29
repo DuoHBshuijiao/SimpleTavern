@@ -81,7 +81,19 @@ def run(exe, web):
                 assert expect("update_action")["action"] == "check"
                 assert client.post("/api/update/run").status_code == 409
                 assert client.get("/api/update/startup-check").json()["shouldNotify"] is False
-                print("PASS stable chat address, extension API and desktop update session")
+                notice = "请把 current 里的 data 移出程序目录，以免更新或卸载时丢失。"
+                command("folder_state", state={"misplacedData": notice})
+                deadline = time.monotonic() + 5
+                while client.get("/api/desktop/state", headers=headers).json()["folders"].get("misplacedData") != notice:
+                    assert time.monotonic() < deadline, "desktop notice was not propagated"
+                    time.sleep(0.05)
+                assert client.post("/api/desktop/open-folder/misplaced_folder", headers={
+                    **headers, "X-Desktop-Session": "invalid",
+                }).status_code == 403
+                assert client.post("/api/desktop/open-folder/unknown", headers=headers).status_code == 404
+                client.post("/api/desktop/open-folder/misplaced_folder", headers=headers).raise_for_status()
+                assert expect("open_folder")["folder"] == "misplaced_folder"
+                print("PASS stable chat address, desktop update session and data reminder")
                 settings = client.get("/api/settings").raise_for_status().json()
                 settings["ttsEnabled"] = True
                 settings["apiPresets"].append({

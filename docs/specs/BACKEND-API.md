@@ -1,105 +1,74 @@
 # SimpleTavern 后端 API 规范
 
-新增联网与订阅契约见本文「2026-10-22 原生联网与订阅接入增补」；v1.000 验收期间的增补见「2026-11-07 增补」。
+本文描述 SimpleTavern 后端对外提供的 HTTP 与 SSE 接口功能及数据约定，不涉及内部实现细节。黑盒接口校验脚本见 `tools/api-check/`。另有 FastAPI 自带 `/docs`、`/redoc`、`/openapi.json`，非正式产品接口。
 
-## 2026-11-07 增补（v1.000 验收）
+应用形态：本机单用户。前端默认 `http://127.0.0.1:9081`，后端默认 `http://127.0.0.1:9091`。浏览器请求走 `/api/*`，由前端开发服务器代理到后端。无登录鉴权；OAuth 仅用于向上游 LLM 厂商获取令牌。CORS 默认只放行本机 Origin（`9081` / `9181` 等），`allow_credentials=False`。局域网访问需显式配置 `SIMPLETAVERN_CORS_ORIGINS` 与 `SIMPLETAVERN_BIND`。发布脚本默认绑定 `127.0.0.1`。
 
-本节没有新增路径，只补充字段和行为。黑盒检查见 `tools/api-check/`。
+并行沙箱通过 `python tools/sandbox.py` 启动，使用 `http://127.0.0.1:9181`、`http://127.0.0.1:9191` 和独立的 `data-sandbox/`（环境变量 `SIMPLETAVERN_DATA_DIR`）。用法见 [沙箱指南](../SANDBOX.md)。
 
-### 搜索和设置
+持久化：JSON 文件位于仓库 `data/`（设置、角色、会话、世界书、头像、字体、背景、TTS 缓存、OAuth 令牌、用量账本 `usage/`、用户价格覆盖 `pricing_rules.json`、迁移警告 `migration_warnings.jsonl` 等）。沙箱写入 `data-sandbox/`。
 
-- `GET /api/chats/{chat_id}/search` 最多返回 300 条命中，`ChatSearchResponse.truncated` 为 true 表示实际更多。
-- `Settings` 新增 `readingFont`（string | null，消息正文的字体文件名，为空时跟随 `selectedFont`）和 `messageLineHeight`（number | null，范围 1.0 到 3.0，为空时用默认）。
-- 角色的 `description` 是简介，不进入发给模型的提示词；`personality`、`scenario`、`exampleDialogue`、`systemPrompt` 会进入。
+## 协议、联网与订阅行为
 
-### T-832 额外协议
+### 搜索、阅读设置与角色提示词
+
+- `GET /api/chats/{chat_id}/search` 最多返回 300 条命中，`ChatSearchResponse.truncated` 为 `true` 表示实际匹配超出上限。
+- `Settings` 支持 `readingFont`（`string | null`，消息正文阅读字体文件名，为空时跟随 `selectedFont`）与 `messageLineHeight`（`number | null`，范围 `1.0`–`3.0`，为空时使用默认行高）。
+- 角色的 `description` 仅作简介展示，不进入发给模型的提示词；`personality`、`scenario`、`exampleDialogue`、`systemPrompt` 会进入提示词。
+
+### 额外上游协议（Bedrock / Mistral / Vertex）
 
 | 场景 | 预设字段 | 上游请求 |
-|---|---|---|
+| --- | --- | --- |
 | Bedrock Converse | `protocol=bedrock_converse`，`apiKey` 作为 `Authorization: Bearer`，`baseUrl` 形如 `https://bedrock-runtime.<region>.amazonaws.com` | `{baseUrl}/model/{modelId}/converse` 和 `/converse-stream`；模型列表走 `bedrock.` 主机的 `/foundation-models` |
-| Mistral Conversations | `protocol=mistral_conversations`，Bearer，`baseUrl` 带不带 `/v1` 都可以 | `/v1/conversations`，`store=false` |
-| Vertex 上的 Claude | `protocol=anthropic_messages`，`authStyle=vertex_service_account`，`apiKey` 是服务账号 JSON，`baseUrl` 形如 `https://<host>/v1/projects/<project>/locations/<location>` | `{baseUrl}/publishers/anthropic/models/{model}:rawPredict` 和 `:streamRawPredict`，请求体带 `anthropic_version`、不带 `model`；没有模型列表，`list` 明确失败 |
-| Vertex 上的 Gemini | `protocol=gemini_generate_content`，`authStyle=vertex_service_account`，`apiKey` 是服务账号 JSON，`baseUrl` 形如 `https://<host>/v1/projects/<project>/locations/<location>/publishers/google`（名录条目 `vertex-gemini`，`providerParams` 的 `project`、`location` 填进模板；`location=global` 时主机是 `aiplatform.googleapis.com`）。请求发到 `<baseUrl>/models/<model>:generateContent` 或 `:streamGenerateContent?alt=sse`，带 `Authorization: Bearer <access token>`，不带 `x-goog-api-key` 和 `key` 参数。只用隐式缓存，不建 `cachedContents`。`POST /api/llm/test-models` 返回 400 `provider_capability_unsupported`，模型名手动添加。协议为 `auto` 时按名录条目定为 Gemini。 |
-| Bedrock 上的 Claude | `protocol=anthropic_messages`，`providerParams._host` 含 `bedrock-runtime` | 流式 `invoke-with-response-stream` 返回的 eventstream 现在支持，不再 fast-fail |
+| Mistral Conversations | `protocol=mistral_conversations`，Bearer，`baseUrl` 带不带 `/v1` 均可 | `/v1/conversations`，`store=false` |
+| Vertex 上的 Claude | `protocol=anthropic_messages`，`authStyle=vertex_service_account`，`apiKey` 为服务账号 JSON，`baseUrl` 形如 `https://<host>/v1/projects/<project>/locations/<location>` | `{baseUrl}/publishers/anthropic/models/{model}:rawPredict` 和 `:streamRawPredict`，请求体带 `anthropic_version`、不带 `model`；无模型列表接口，`list` 明确失败 |
+| Vertex 上的 Gemini | `protocol=gemini_generate_content`，`authStyle=vertex_service_account`，`apiKey` 为服务账号 JSON，`baseUrl` 形如 `https://<host>/v1/projects/<project>/locations/<location>/publishers/google`（名录条目 `vertex-gemini`，`providerParams` 的 `project`、`location` 填入模板；`location=global` 时主机为 `aiplatform.googleapis.com`） | `<baseUrl>/models/<model>:generateContent` 或 `:streamGenerateContent?alt=sse`，携带 `Authorization: Bearer <access token>`，不带 `x-goog-api-key` 或 `key` 参数；仅使用隐式缓存，不建 `cachedContents`；`POST /api/llm/test-models` 返回 400 `provider_capability_unsupported`，模型名手动添加；协议为 `auto` 时按名录条目解析为 Gemini |
+| Bedrock 上的 Claude | `protocol=anthropic_messages`，`providerParams._host` 含 `bedrock-runtime` | 流式 `invoke-with-response-stream` 支持 AWS eventstream 解码 |
 
-- **eventstream：** 校验前导和消息的 CRC。CRC 错误、帧截断、异常帧、没有结束事件都转成统一错误，不当成成功。
-- **Vertex 令牌：** 用服务账号签 JWT，向 JSON 里的 `token_uri` 换 access token，按服务账号缓存在内存，距过期 5 分钟内刷新，Vertex 返回 401 时作废。换令牌阶段的任何失败（连接、断连、超时、非 JSON、缺 `access_token`、4xx/5xx、服务账号 JSON 无效），错误消息都以“获取 Vertex 访问令牌失败：”开头。
-- **服务账号私钥：** `GET /api/settings`、`PUT /api/settings` 的响应和 `GET /api/settings/backup` 里，`private_key` 换成占位值；写回时按预设 id、`client_email` 和 `private_key_id` 还原。备份不含私钥，恢复后要重新粘贴，否则使用时报 `config_invalid`。服务账号 JSON 配其他鉴权风格或协议时，在发出请求之前就被拒绝。
-- **不支持时明确失败：** 图片、Fast、不支持的缓存写法和推理档位都返回 `provider_capability_unsupported`，不静默降级。各家的能力矩阵见 `docs/tasks/T-832-v0820-extra-protocols.md`。
+- **eventstream 校验**：校验前导和消息 CRC。CRC 错误、帧截断、异常帧或缺少结束事件均转为统一错误。
+- **Vertex 令牌**：使用服务账号签发 JWT，向 JSON 内的 `token_uri` 换取 access token，按服务账号缓存在内存，距过期 5 分钟内刷新，Vertex 返回 401 时作废。换令牌阶段失败时错误消息以“获取 Vertex 访问令牌失败：”开头。
+- **服务账号私钥**：`GET /api/settings`、`PUT /api/settings` 响应及 `GET /api/settings/backup` 中，`private_key` 替换为占位值；写回时按预设 ID、`client_email` 与 `private_key_id` 还原。备份不含私钥，恢复后需重新粘贴，否则使用时报 `config_invalid`。服务账号 JSON 配其他鉴权风格或协议时在发请求前拒绝。
+- **能力不支持时明确失败**：不支持的图片输入、Fast 模式、缓存写法或推理档位均返回 `provider_capability_unsupported`，不静默降级。
 
 ### 思考预算
 
-手动思考（`thinking.enabled`，涉及 Anthropic 直连、Vertex、Bedrock invoke，以及 Converse 上的 Claude）必须满足 1024 ≤ `budget_tokens` < `max_tokens`：
+手动思考（`thinking.enabled`，涉及 Anthropic 直连、Vertex、Bedrock invoke 与 Converse 上的 Claude）须满足 `1024 <= budget_tokens < max_tokens`：
 
-- 没设最大输出：预算不变，最大输出抬到预算加 4096，记为 `max_tokens_raised`。
-- 设了最大输出但不大于预算：预算夹紧到 max(1024, min(预算, 最大输出 − 1024))，记为 `thinking_budget_clamped`。
-- 最大输出不超过 1024：两个约束无法同时满足，返回 `provider_capability_unsupported`，不偷偷关掉思考。
+- 未设置最大输出：预算不变，最大输出抬升至 `budget_tokens + 4096`，记为 `max_tokens_raised`。
+- 已设置最大输出但不大于预算：预算夹紧至 `max(1024, min(budget_tokens, max_tokens - 1024))`，记为 `thinking_budget_clamped`。
+- 最大输出不超过 1024：两个约束无法同时满足，返回 `provider_capability_unsupported`，不静默关闭思考。
 
-调整写入 SSE `meta.protocolResolution.adjustments`，也出现在 `POST /api/llm/resolve-preview` 的结果里（请求可带可选的 `maxTokens`）。
+调整记录写入 SSE `meta.protocolResolution.adjustments`，也出现在 `POST /api/llm/resolve-preview` 结果中（请求可附带可选 `maxTokens`）。
 
-### 空输出和密钥
+### 空输出、密钥脱敏与流式错误
 
-- 上游返回 200，但没有任何文本、思考或工具调用时，返回 `provider_response_invalid`，不当成成功，不写空的助手消息。适用于所有协议的流式和非流式。
-- 本次请求认证头里的密钥值（`Authorization`、`x-api-key`、`api-key`、`x-goog-api-key`、URL 里的 `key=`，8 个字符以上）会在错误的 `message` 和 `detail`、SSE 错误事件、HTTP 日志的列表和详情里按值打码。这覆盖 Bedrock 的 `ABSK…` Key、Mistral Key 和 Vertex access token。放在请求体里的密钥仍按字段名规则打码。
+- **空输出**：上游返回 200 但无任何文本、思考或工具调用时，返回 `provider_response_invalid`，不写入空助手消息（适用于所有协议的流式与非流式请求）。
+- **密钥脱敏**：本次请求认证头里的密钥值（`Authorization`、`x-api-key`、`api-key`、`x-goog-api-key`、URL 里的 `key=`，8 字符以上）会在错误 `message` / `detail`、SSE 错误事件及 HTTP 日志列表与详情中按值打码；请求体里的密钥按字段名规则打码。
+- **流式错误**：上游在流内返回错误对象时按状态码、`type`、`code` 映射：401/403 或鉴权类为 `provider_auth_failed`，429 或额度/限流类为 `provider_quota_exceeded`，其余为 `upstream_request_failed`（5xx、过载、`server_error` 标记可重试）。`message` 保留上游原文并照常打码。
+- **中途断流**：连接建立后中途断开报 `stream_interrupted`：已收到内容时保留部分内容并提示“上游连接在传输中断开，已收到部分内容”，未收到时提示“上游连接在返回内容前断开”。连接阶段失败仍报 `upstream_unreachable`。OpenAI 兼容流里的 `event:`、`id:`、`retry:` 字段会被跳过。
 
-### 流式错误
+### 订阅授权与用量
 
-- 上游在流里给出错误对象时（OpenAI 兼容的 `data: {"error": {...}}` 或 `event: error`、Responses 的 `error` 和 `response.failed`、Anthropic 和 Gemini 的错误事件），按状态码、`type`、`code` 映射：401、403 或鉴权类为 `provider_auth_failed`，429 或额度、限流类为 `provider_quota_exceeded`，其他为 `upstream_request_failed`（5xx、过载、`server_error` 可重试）。`message` 保留上游原话，照常打码。
-- 连接建立之后中途断开，报 `stream_interrupted`：已收到内容时提示“上游连接在传输中断开，已收到部分内容”，没收到时提示“上游连接在返回内容前断开”，已收到的部分照常保留。一开始就连不上仍是 `upstream_unreachable`。
-- OpenAI 兼容流里的 `event:`、`id:`、`retry:` 字段会被跳过，不再报“未知事件帧”。
+- **ChatGPT 官方订阅（`openai-chatgpt`）**：独立于历史 `openai-codex`，推理使用 `https://api.openai.com/v1/responses`，模型目录为 `/v1/models`。`POST /api/llm/oauth/start` 返回 `method=pkce`、`authorizeUrl`、`redirectUri`、`sessionId`、`expiresIn`，系统浏览器完成后由本机 `127.0.0.1` 回环收取回调，前端轮询原有 poll 接口。每次校验 state、PKCE、nonce 及 ID token 签名与声明；公开状态包含 `email`、`subscriptionAuthorized`，未获订阅权限时不发起推理请求。HTTP 请求固定 `store=false, stream=true`，仅 `response.completed` 视为成功。
+- **Grok（`xai-oauth`）**：使用 xAI 设备码兼容流程，可选 `clientId` 或预设 `providerParams.client_id` 覆盖公开客户端 ID，不自动回退至 API Key。
+- **凭据隔离**：退出时取消待完成授权、清除本地凭据并尝试远端撤销。Windows 凭据采用当前 OS 用户 DPAPI，其他平台凭据文件权限 `0600`；设置备份不包含令牌；日志脱敏刷新令牌与敏感授权字段。
+- **订阅用量（`GET /api/llm/oauth/usage?presetId=<id>&refresh=false`）**：返回 `provider, state, plan, checkedAt, windows, manageUrl, errorCode`（窗口字段：`id, label, windowMinutes, usedPercent, remainingPercent, resetsAt`）。对官方未提供额度查询接口的 ChatGPT / Grok 订阅，已登录返回 `state=unsupported`、空 `windows`、`errorCode=quota_api_not_documented` 及官方管理链接（如 `https://chatgpt.com/settings/usage`）；未登录返回 `not_logged_in`。不估算或伪造额度。
 
-### 接口约定（2026-11-08 作者确认）
+### 联网配置与生成
 
-黑盒检查发现以下行为原先没写进规格，作者决定按现状定为 1.0 的约定：
+- GPT-6 Luna 支持 `none`、`low`、`medium`、`high`、`xhigh`、`max`（旧会话保存的 `minimal` 在生成时解析为 `low`，`none` 通过 Responses 显式发送）。
+- 联网来源优先级：生成请求 `webSearchSource` → 全局 `webSearch.source` → 旧配置来源规则，取值 `native` 或 `independent`（助手使用全局来源）。API 预设保存 `webSearchSearchEnabled` 与 `webSearchFetchEnabled`（默认 `true`）。总开关关闭时不提供联网工具；来源失败不会自动切换至独立服务或 API Key。
+- DeepSeek 官方 HTTPS 的 `native` 模式复用预设 Key 调用 `/v1/tools/search` 与 `/v1/tools/fetch`；Claude 使用 `web_search_20250305` 与 `web_fetch_20250910`（可分别启停，支持 `pause_turn` 最多续轮 8 次）；GPT Responses 搜索与网页读取联动。
+- DeepSeek 与独立搜索主聊天 SSE 提供 `web_tool` 事件（`tool, phase=start|complete, source, ok?`），正文来源链接随会话保存。
+
+### 资源语义与写入约定
 
 - `PUT` 不存在的角色或世界书会直接创建并返回 200（新建或覆盖）；`PUT` 不存在的会话返回 404。
 - `DELETE` 不存在的角色或会话返回 `{"ok": true}`（幂等）。
 - 会话不存在时，生成接口返回 `not_found`，用量接口返回 `chat_not_found`。
-- 三种范围的设置备份都含各预设的明文 API Key，用来完整恢复；OAuth 令牌和 Vertex 服务账号私钥不进备份。
-- **世界书绑定要写两处：** 世界书一侧的 `sessionChatIds` 决定是否注入，会话一侧的 `worldBookAttachments`（以及同步出的 `worldBookIds`）只决定顺序和深度。只写会话一侧不会注入。界面挂载和助手工具 `chat_worldbook_attachment_add`、`chat_worldbook_attachment_remove` 都会同时写两处（助手工具在 2026-11-08 修复之前只写会话一侧）。两处合一涉及数据迁移，放到 1.0 之后。
-
-## 2026-10-22 原生联网与订阅接入增补
-
-本节补充现有 OAuth/生成接口；新增一条 `GET /api/llm/oauth/usage` 路径。跨端计划见 [原生联网与订阅账号接入](../tasks/2026-10-22-native-web-subscription.md)。
-
-### 预设和授权
-
-- 新供应商 `openai-chatgpt`：OpenAI 官方 Sign in with ChatGPT 预览接入；与历史 `openai-codex` 独立。推理固定使用公开 `https://api.openai.com/v1/responses`，模型目录为当前账号的 `/v1/models`。旧 Codex 凭据不自动迁移。
-- `POST /api/llm/oauth/start` 的 `providerId` 新增 `openai-chatgpt`、`xai-oauth`，必须与已保存预设一致。ChatGPT 返回 `method=pkce`、`authorizeUrl`、`redirectUri`、`sessionId`、`expiresIn`；系统浏览器完成后由本机 127.0.0.1 回环监听收取回调，前端轮询原有 poll 接口，无需粘贴回调。
-- 新安装生成稳定 host ID；首次动态注册保存签发的 client ID 后兑换授权码；重新登录复用注册。每次校验 state、PKCE、nonce 及 ID token 签名/签发者/受众/有效期/账号。身份登录成功并不等于获准使用订阅，公开状态新增 `email`、`subscriptionAuthorized`；未获授订阅权限时不发推理请求。
-- Grok 使用 xAI 设备码兼容流程；可选 `clientId` 或预设 `providerParams.client_id` 覆盖公开 Grok 客户端 ID。返回设备码与验证链接，遵循 pending/slow_down/expired/failed/complete，实际可用模型取决于账号权限。不自动使用 API Key。
-- 退出取消待完成授权、清除凭据，并尝试远端撤销；ChatGPT 保留非秘密注册供重新登录。Windows 凭据采用当前 OS 用户 DPAPI，其他平台凭据文件权限 0600；设置备份不包含令牌。日志脱敏刷新令牌、ID token 和授权敏感字段。
-- ChatGPT 订阅 HTTP 请求始终 `store=false, stream=true`；非流式产品入口在本地聚合 SSE。过滤预览机制不支持的采样、输出上限和远端历史字段；应用 function tools 放入 namespace。仅 `response.completed` 表示成功，中途额度错误、不完整或断流均保留错误语义。
-
-### 订阅用量
-
-`GET /api/llm/oauth/usage?presetId=<id>&refresh=false` 返回 `provider, state, plan, checkedAt, windows, manageUrl, errorCode`。窗口字段：`id, label, windowMinutes, usedPercent, remainingPercent, resetsAt`；时间为 ISO8601，缺失数据保持空值。
-
-目前没有核实可用于新 SIWC/Grok 授权的订阅额度读取接口，因此已登录返回 `state=unsupported`、空 windows、`errorCode=quota_api_not_documented`；未登录返回 `not_logged_in`。不伪造 Plus/Pro 套餐、5小时、周额度或刷新时间，不将 Codex 私有用量替代新机制用量。ChatGPT 管理链接为 `https://chatgpt.com/settings/usage`。refresh 参数保留，当前不触发推理或付费探测。
-
-### 联网配置和生成
-
-- GPT-6 Luna 支持 `none`、`low`、`medium`、`high`、`xhigh`、`max`。旧会话保存的 `minimal` 在生成时解析为 `low`，`none` 通过 Responses 请求显式发送。
-- 联网来源优先级为生成请求 `webSearchSource`、全局 `webSearch.source`、旧配置的来源规则。新字段取值为 `native` 或 `independent`。助手采用全局来源。API 预设继续保存 `webSearchSearchEnabled` 和 `webSearchFetchEnabled`，两项默认 true。
-- 主聊天、群聊、重新生成和助手根据选中预设共用来源判定；总开关关闭时不提供联网工具。来源失败不会自动切换独立服务或 API Key。
-- DeepSeek 官方 HTTPS 连接的 native 模式复用该预设 Key 调用官方 `/v1/tools/search`、`/v1/tools/fetch`；查询最长128字符，URL为不含账号密码的 HTTP(S) 地址，响应受读取与截断预算限制。抓取由供应商远端执行。应用工具循环沿用8轮上限。
-- Claude 使用 `web_search_20250305`、`web_fetch_20250910`，可分别启停。pause_turn 最多续轮8次，服务端结果/思考签名块在应用工具往返中原样保留。保存的回答附可点击来源；助手历史通过 `anthropicContent` 保留服务端上下文。
-- GPT Responses 搜索和打开网页联动，以搜索开关控制整个原生工具，不伪造独立 web_fetch 参数。联网仍受模型与账号/工作区策略限制。独立搜索服务保持原有行为，不支持单独抓取模式。
-- DeepSeek/独立搜索主聊天 SSE 增补 `web_tool` 事件：`tool, phase=start|complete, source, ok?`，用于显示搜索/读取状态；正文来源链接随会话保存。
-
-### 待外部验收
-
-真实 Plus/Pro/Grok 授权、浏览器回环、额度耗尽和实际联网调用尚未使用真实账号验收。重点核对：旧预设来源、搜索后读取/仅读取、混合工具续轮、取消/过期/拒绝、刷新轮换、未授订阅权限、断流及管理用量入口。构建检查不能替代这些验收。
-
-本文只描述对外 HTTP/SSE 接口的功能与数据约定，供仓库外黑盒测试编写用例。不描述内部函数、实现细节或自动化门禁。
-
-覆盖范围：原规格基线为 OpenAPI **112** 条路径、**137** 个 HTTP 操作；2026-10-22 新增 OAuth usage GET 路径，增补契约见本文末尾。另有 FastAPI 自带 `/docs`、`/redoc`、`/openapi.json`，非正式产品接口。
-
-应用形态：本机单用户。前端默认 `http://127.0.0.1:9081`，后端默认 `http://127.0.0.1:9091`。浏览器请求走 `/api/*`，由前端开发服务器代理到后端。无登录鉴权；OAuth 仅用于向上游 LLM 厂商取 token。CORS 默认只放行本机 Origin（9081 / 9181 等），`allow_credentials=False`。局域网请设 `SIMPLETAVERN_CORS_ORIGINS` 与 `SIMPLETAVERN_BIND`。发布脚本默认绑 `127.0.0.1`。
-
-并行沙箱通过 `python tools/sandbox.py` 启动，使用 `http://127.0.0.1:9181`、`http://127.0.0.1:9191` 和独立的 `data-sandbox/`（环境变量 `SIMPLETAVERN_DATA_DIR`）。用法见 [沙箱指南](../SANDBOX.md)。
-
-持久化：JSON 文件位于仓库 `data/`（设置、角色、会话、世界书、头像、字体、背景、TTS 缓存、OAuth token、用量账本 `usage/`、用户价格覆盖 `pricing_rules.json`、迁移警告 `migration_warnings.jsonl` 等）。沙箱写入 `data-sandbox/`。
+- 设置备份包含各预设明文 API Key 以便完整恢复；OAuth 令牌与 Vertex 服务账号私钥不写入备份。
+- **世界书双端绑定**：世界书侧 `sessionChatIds` 决定是否注入，会话侧 `worldBookAttachments`（及同步出的 `worldBookIds`）决定顺序与深度。界面挂载与助手工具 `chat_worldbook_attachment_add` / `chat_worldbook_attachment_remove` 均同步写入两侧。
 
 ## 通用约定
 
@@ -282,6 +251,22 @@ Content-Type: `application/json`
 
 - `200` `application/json` Successful Response → `Settings`
   引用模型 `Settings`（字段见文末「数据模型」）。
+- `422` `application/json` Validation Error → `HTTPValidationError`
+
+#### `POST /api/settings/content-regex/preview`
+
+预览正文正则规则在给定样本文本上的处理结果，不写入磁盘。
+
+**请求体**
+
+Content-Type: `application/json`
+
+- `text` (`string`，默认 `""`，最长 10,000 字符)
+- `rules` (`ChatContentRegexRule[]`，最多 100 条)
+
+**响应**
+
+- `200` `application/json`：`{ beforeText, afterText, displayText, changed, extractedItems, errors }`
 - `422` `application/json` Validation Error → `HTTPValidationError`
 
 ### characters
@@ -1508,6 +1493,7 @@ Content-Type: `multipart/form-data`
 #### `POST /api/import`
 
 通用导入（角色/世界书/设置/聊天等），返回 imported 列表与 warnings。
+ZIP 备份在其余内容恢复完成后才保存设置。恢复报错时，已有设置和登录凭据会保留，前面已写入的其他文件仍会留在磁盘上。
 
 **请求体**
 

@@ -28,14 +28,17 @@
 
 import { RouterView } from 'vue-router'
 import AppNotificationHost from './components/AppNotificationHost.vue'
+import DesktopDataNotice from './components/DesktopDataNotice.vue'
 import StartupIntegrityWatcher from './components/StartupIntegrityWatcher.vue'
 import StartupUpdateCard from './components/StartupUpdateCard.vue'
 import { useAppFont } from './composables/useAppFont'
 import { useAppearance } from './composables/useAppearance'
+import { useDesktopStatePolling } from './composables/useDesktopState'
 
 useAppFont()
 useAppearance()
 const desktop = Boolean(document.querySelector('meta[name="simpletavern-desktop"]'))
+useDesktopStatePolling(desktop)
 </script>
 
 <template>
@@ -43,7 +46,8 @@ const desktop = Boolean(document.querySelector('meta[name="simpletavern-desktop"
     <!-- 路由视图容器：根据路由配置渲染对应的页面组件 -->
     <RouterView />
     <StartupIntegrityWatcher />
-    <StartupUpdateCard v-if="!desktop" />
+    <DesktopDataNotice v-if="desktop" />
+    <StartupUpdateCard v-else />
     <AppNotificationHost />
   </div>
 </template>

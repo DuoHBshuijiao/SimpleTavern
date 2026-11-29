@@ -268,6 +268,35 @@ async def run(mode, first, expected, run_dir, browser, feed):
             await page.js("document.getElementById('update').click()")
         await page.wait_for("document.getElementById('update').textContent==='立即重启更新'", 90)
         print(f"PASS {mode}: first use, tray, single instance, chat and background download", flush=True)
+
+        misplaced = root / "current/data"
+        misplaced.mkdir()
+        misplaced_marker = misplaced / "only-chat.json"
+        misplaced_marker.write_text("preserve", encoding="utf-8")
+        await page.wait_for("!document.getElementById('dataWarning').hidden && document.getElementById('update').disabled")
+        if tab:
+            await tab.wait_for("document.querySelector('.desktop-data-notice [role=alert]')?.textContent.includes('移出程序目录')")
+            await tab.shot("web-data-warning")
+        if mode == "installed":
+            rejected = subprocess.run([installer, "--silent"], env=env, timeout=30)
+            assert rejected.returncode != 0 and misplaced_marker.read_text(encoding="utf-8") == "preserve"
+        await page.js("document.querySelector('[data-action=quit]').click()")
+        await disconnect(page)
+        page = None
+        assert await asyncio.to_thread(process.wait, 45) == 0
+        assert misplaced_marker.read_text(encoding="utf-8") == "preserve"
+        process = subprocess.Popen([exe, "--resume"], env=env)
+        page = await attach(debug_port, home)
+        await page.wait_for("document.getElementById('status').textContent==='酒馆正在运行'")
+        await page.wait_for("!document.getElementById('dataWarning').hidden")
+        await page.shot("manager-data-warning")
+        misplaced_marker.unlink()
+        misplaced.rmdir()
+        await page.wait_for("document.getElementById('dataWarning').hidden && !document.getElementById('update').disabled")
+        if tab:
+            await tab.wait_for("!document.querySelector('.desktop-data-notice')")
+        print(f"PASS {mode}: data notice appeared live, blocked replacement and cleared after moving the data", flush=True)
+
         button = "#update" if mode == "installed" else "[data-action=quit]"
         await page.js(f"document.querySelector('{button}').click()")
         await disconnect(page)

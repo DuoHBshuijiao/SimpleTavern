@@ -17,6 +17,13 @@
     <div class="actions"><button id="primary" class="btn btn-primary" hidden></button><button id="secondary" class="btn btn-secondary" hidden></button></div>
   </header>
   <main>
+    <section id="dataWarning" hidden>
+      <div class="actions"><p id="dataWarningText" role="alert"></p><button class="btn btn-secondary" data-action="misplaced_folder">打开误放目录</button></div>
+    </section>
+    <section id="folders" hidden>
+      <div class="actions"><button class="btn btn-secondary" data-action="data_folder">打开数据目录</button>
+        <button class="btn btn-secondary" data-action="extensions_folder">打开扩展目录</button><p id="dataNote"></p></div>
+    </section>
     <section id="trayTip" hidden><p>关闭窗口后，聊天服务会继续运行。可从系统托盘重新打开管理器。</p><button class="btn btn-secondary" data-action="hide">知道了，收至托盘</button></section>
     <form id="ports" hidden><label>聊天端口 <input id="port" type="number" min="1" max="65535" required></label>
       <label>API 端口 <input id="apiPort" type="number" min="1" max="65535" required></label><button class="btn btn-primary">保存并启动</button></form>

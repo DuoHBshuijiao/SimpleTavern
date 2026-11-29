@@ -2,7 +2,7 @@
 
 沙箱与日常使用的生产实例**同时运行**，互不抢端口、不写同一份数据。用来做浏览器点按核对，或对照 [`docs/specs/BACKEND-API.md`](specs/BACKEND-API.md) / [`docs/specs/FRONTEND-FEATURES.md`](specs/FRONTEND-FEATURES.md) 做黑盒检查。
 
-本仓库**不**内置 Playwright / pytest / Vitest。点按用普通浏览器或 Cursor 内置浏览器即可。
+本仓库**不**内置 Playwright / pytest / Vitest，界面核对直接使用普通浏览器即可。
 
 ## 和生产的区别
 
@@ -48,10 +48,9 @@ Windows 可直接运行 `python tools/sandbox.py`。
 
 ## 浏览器点按
 
-1. 打开 **`http://127.0.0.1:9181`**，不要打开 9081（那是生产）。
-2. Cursor 内置浏览器同样导航到 9181，再做点击、输入、截图。
-3. 核对界面对照 [`FRONTEND-FEATURES.md`](specs/FRONTEND-FEATURES.md)；核对 HTTP/SSE 对照 [`BACKEND-API.md`](specs/BACKEND-API.md)。
-4. 可直接打沙箱后端：`GET http://127.0.0.1:9191/api/health` 应返回 `{"ok": true}`。
+1. 打开 **`http://127.0.0.1:9181`**，不要打开 9081（那是生产实例）。
+2. 核对界面对照 [`FRONTEND-FEATURES.md`](specs/FRONTEND-FEATURES.md)；核对 HTTP/SSE 对照 [`BACKEND-API.md`](specs/BACKEND-API.md)。
+3. 可直接访问沙箱后端健康检查：`GET http://127.0.0.1:9191/api/health` 应返回 `{"ok": true}`。
 
 ## 数据怎么初始化
 

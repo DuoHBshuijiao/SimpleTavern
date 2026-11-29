@@ -26,7 +26,33 @@ pub fn current_location() -> io::Result<(PathBuf, PathBuf)> {
     let content = exe
         .parent()
         .ok_or_else(|| io::Error::other("找不到程序目录"))?;
+    let local_temp =
+        std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("Temp"));
+    validate_program_location(
+        content,
+        std::iter::once(std::env::temp_dir()).chain(local_temp),
+    )?;
     Ok((content.to_path_buf(), profile_dir(content)?))
+}
+
+fn validate_program_location(
+    content: &Path,
+    temp_dirs: impl IntoIterator<Item = PathBuf>,
+) -> io::Result<()> {
+    let resolved = content.canonicalize()?;
+    let in_temp = temp_dirs.into_iter().any(|dir| {
+        dir.canonicalize()
+            .is_ok_and(|temp| resolved.starts_with(temp))
+    });
+    if in_temp
+        || !content.join("service/TavernService.exe").is_file()
+        || !content.join("web/index.html").is_file()
+    {
+        return Err(io::Error::other(
+            "请先完整解压到普通文件夹，再启动 SimpleTavern。",
+        ));
+    }
+    Ok(())
 }
 
 fn profile_dir(content: &Path) -> io::Result<PathBuf> {
@@ -111,6 +137,28 @@ pub fn import(src: &Path, profile: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_requires_a_complete_program_outside_the_temp_directory() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let temp = tmp.path().join("Temp");
+        fs::create_dir(&temp)?;
+        for (content, allowed) in [
+            (temp.join("archive/current"), false),
+            (tmp.path().join("Temp Programs/current"), true),
+        ] {
+            fs::create_dir_all(content.join("service"))?;
+            fs::create_dir_all(content.join("web"))?;
+            fs::write(content.join("service/TavernService.exe"), b"")?;
+            assert!(validate_program_location(&content, [temp.clone()]).is_err());
+            fs::write(content.join("web/index.html"), b"")?;
+            assert_eq!(
+                validate_program_location(&content, [temp.clone()]).is_ok(),
+                allowed
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn import_copies_nested_files_and_preserves_existing_data() -> io::Result<()> {

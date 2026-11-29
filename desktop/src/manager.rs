@@ -1,15 +1,20 @@
-use crate::{profile, service::Service, updates, Event, Shared};
+use crate::{install_data, profile, service::Service, updates, Event, Shared};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
     fs,
     path::PathBuf,
-    sync::mpsc::{Receiver, Sender},
+    sync::mpsc::{Receiver, RecvTimeoutError, Sender},
     thread,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 use velopack::UpdateInfo;
+
+const MISPLACED_DATA: &str = "请把 current 里的 data 移出程序目录，以免更新或卸载时丢失。";
+const RETAINED_DATA: &str = "卸载或重装时，这个数据目录会保留。";
+const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq)]
 enum End {
@@ -39,6 +44,7 @@ pub struct ManagerState {
     end: Option<End>,
     committed: bool,
     tray_tip: bool,
+    misplaced_data: bool,
 }
 impl ManagerState {
     pub fn run(
@@ -73,7 +79,9 @@ impl ManagerState {
             end: None,
             committed: false,
             tray_tip: false,
+            misplaced_data: false,
         };
+        m.refresh_data_notice();
         if updates::manager()
             .ok()
             .and_then(|u| u.get_update_pending_restart())
@@ -90,7 +98,20 @@ impl ManagerState {
             m.action("check", &Value::Null);
         }
         m.publish();
-        for event in rx {
+        let mut next_data_check = Instant::now() + DATA_CHECK_INTERVAL;
+        loop {
+            let now = Instant::now();
+            if now >= next_data_check {
+                if m.refresh_data_notice() {
+                    m.publish();
+                }
+                next_data_check = now + DATA_CHECK_INTERVAL;
+            }
+            let event = match rx.recv_timeout(next_data_check.saturating_duration_since(now)) {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
             match event {
                 Event::Action(action, opts) => m.action(&action, &opts),
                 Event::Service(v) => m.signal(&v),
@@ -141,7 +162,45 @@ impl ManagerState {
     fn publish(&self) {
         *self.shared.lock().unwrap() = json!({"phase":self.phase, "detail":self.detail, "url":self.url(),
             "port":self.settings.port, "apiPort":self.settings.api_port, "logs":self.logs, "voices":self.voices,
-            "update":self.update, "trayTip":self.tray_tip, "waiting":self.end.is_some() && !self.committed});
+            "update":self.update, "trayTip":self.tray_tip, "waiting":self.end.is_some() && !self.committed,
+            "folders": self.folder_state()});
+    }
+    fn folder_state(&self) -> Value {
+        json!({
+            "misplacedData": self.misplaced_data.then_some(MISPLACED_DATA),
+            "dataNote": (self.content.parent() != Some(self.profile.as_path())).then_some(RETAINED_DATA)
+        })
+    }
+    fn refresh_data_notice(&mut self) -> bool {
+        let misplaced = install_data::has_files(&self.content.join("data"));
+        if misplaced == self.misplaced_data {
+            return false;
+        }
+        self.misplaced_data = misplaced;
+        self.pipe(json!({"action":"folder_state","state":self.folder_state()}));
+        true
+    }
+    fn open_folder(&mut self, name: &str) {
+        let path = match name {
+            "data_folder" => self.profile.join("data"),
+            "extensions_folder" => self.content.join("extensions"),
+            "misplaced_folder" => self.content.join("data"),
+            _ => return,
+        };
+        let result = if name == "data_folder" {
+            fs::create_dir_all(&path)
+        } else {
+            Ok(())
+        };
+        if result.is_err()
+            || self
+                .app
+                .opener()
+                .open_path(path.to_string_lossy(), None::<&str>)
+                .is_err()
+        {
+            self.detail = "无法打开文件夹，请检查目录权限。".into();
+        }
     }
     fn log(&mut self, source: &str, level: &str, text: &str) {
         self.log_id += 1;
@@ -217,6 +276,12 @@ impl ManagerState {
         if self.committed {
             return;
         }
+        if end == End::Upgrade {
+            self.refresh_data_notice();
+            if self.misplaced_data {
+                return;
+            }
+        }
         self.end = Some(end);
         if end == End::Quit && self.update["phase"] == "downloading" {
             self.detail = "下载完成后退出".into();
@@ -243,6 +308,16 @@ impl ManagerState {
             return;
         }
         if end == End::Stop {
+            return;
+        }
+        self.refresh_data_notice();
+        if self.misplaced_data {
+            if end == End::Upgrade {
+                self.update_state("ready", "已就绪，退出时更新");
+                self.start();
+            } else {
+                self.app.exit(0);
+            }
             return;
         }
         let result = (|| {
@@ -296,6 +371,7 @@ impl ManagerState {
                 self.phase = "running";
                 self.log("聊天服务", "信息", "已就绪，正在接受请求");
                 self.pipe(json!({"action":"update_state","state":self.update}));
+                self.pipe(json!({"action":"folder_state","state":self.folder_state()}));
                 self.pipe(json!({"action":"voices"}));
                 if let Some(end) = self.end {
                     self.drain(end);
@@ -311,7 +387,7 @@ impl ManagerState {
                 self.pipe(json!({"action":"shutdown"}));
             }
             Some("port_error") => self.failed(&format!(
-                "端口 {} 无法绑定，请检查占用或更换端口",
+                "端口 {} 无法绑定，请检查是否已运行另一份酒馆，或更换端口。",
                 v["port"]
             )),
             Some("failed") if self.phase != "failed" => self.failed(&format!(
@@ -359,12 +435,14 @@ impl ManagerState {
                 "语音操作失败，请检查网关路径、端口和运行环境",
             ),
             Some("update_action") => self.action(v["action"].as_str().unwrap_or(""), &Value::Null),
+            Some("open_folder") => self.open_folder(v["folder"].as_str().unwrap_or("")),
             _ => {}
         }
     }
     fn action(&mut self, name: &str, opts: &Value) {
         match name {
             "open" => self.open(),
+            "data_folder" | "extensions_folder" | "misplaced_folder" => self.open_folder(name),
             "start" if matches!(self.phase, "first" | "failed" | "stopped") => self.start(),
             "stop" if self.phase == "running" => self.drain(End::Stop),
             "restart_service" if self.phase == "running" => self.drain(End::RestartService),

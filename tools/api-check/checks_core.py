@@ -567,6 +567,24 @@ def _(env):
     ensure(any(p["id"] == "backup-preset" for p in settings["apiPresets"]), "预设应恢复")
 
 
+@check("core.backup.failed_import_keeps_settings", "ZIP 恢复报错后，原设置和预设保持不变")
+def _(env):
+    before = env.api.json_ok("GET", "/api/settings")
+    replacement = {
+        **before,
+        "themeMode": "light" if before["themeMode"] != "light" else "dark",
+        "apiPresets": [],
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("settings.json", json.dumps(replacement))
+        archive.writestr("characters/damaged.json", "{")
+    response = env.api.post("/api/import", files={"file": ("damaged.zip", buffer.getvalue(), "application/zip")})
+    assert_rest_error(response, 400)
+    after = env.api.json_ok("GET", "/api/settings")
+    ensure(after == before, "恢复失败后原设置被改写")
+
+
 @check("core.backup.keys_note", "记录备份是否含 API Key")
 def _(env):
     env.put_preset({"id": "backup-key", "name": "含 Key", "baseUrl": "http://127.0.0.1:1", "apiKey": "BACKUPKEYMARKER1234567890", "models": ["m"]})

@@ -197,12 +197,60 @@ def _extract_message_text(raw_msg: dict[str, Any]) -> str:
     return ""
 
 
-def _sorted_janitor_messages(raw: dict[str, Any]) -> list[dict[str, Any]]:
-    messages = [
-        m for m in raw.get("chatMessages", [])
-        if isinstance(m, dict) and m.get("is_main") is not False
+def _janitor_message_sort_key(message: dict[str, Any]) -> tuple[str, int, str]:
+    created_at = str(message.get("created_at") or "")
+    raw_id = message.get("id")
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        return (created_at, 0, f"{raw_id:020d}")
+    if isinstance(raw_id, str) and raw_id.isdigit():
+        return (created_at, 0, f"{int(raw_id):020d}")
+    return (created_at, 1, str(raw_id or ""))
+
+
+def _resolve_janitor_timeline(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """
+    提取 Janitor 主线时间轴消息。
+
+    JAI 在用户发送下一条消息之前，通常把最新一轮未“定稿”的助手回复（及其滑动候选）
+    标记为 is_main=False；用户发出下一条消息后，选中的那条才变为 is_main=True。
+    因此：
+    - 历史中段的 is_main=False 候选一律忽略，避免把废弃重生成插入正文；
+    - 若主线最后一条已是助手消息，其后的 is_main=False 候选同样忽略；
+    - 若主线最后一条是用户消息，且其后存在 is_main=False 的助手回复，则保留最新一条
+      作为末尾回复；若存在多条不同内容的末尾候选，则一并作为该条消息的多版本变体保存。
+    """
+    all_messages = sorted(
+        (m for m in raw.get("chatMessages", []) if isinstance(m, dict)),
+        key=_janitor_message_sort_key,
+    )
+    main_indexed = [
+        (idx, m) for idx, m in enumerate(all_messages)
+        if m.get("is_main") is not False
     ]
-    return sorted(messages, key=lambda m: str(m.get("created_at") or ""))
+    timeline = [m for _, m in main_indexed]
+    trailing_variants: list[str] = []
+
+    if main_indexed and not bool(main_indexed[-1][1].get("is_bot")):
+        last_main_idx = main_indexed[-1][0]
+        trailing_bots = [
+            m for m in all_messages[last_main_idx + 1 :]
+            if bool(m.get("is_bot")) and m.get("is_main") is False
+        ]
+        if trailing_bots:
+            non_empty_bots = [m for m in trailing_bots if _extract_message_text(m)]
+            chosen = non_empty_bots[-1] if non_empty_bots else trailing_bots[-1]
+            timeline.append(chosen)
+            if len(non_empty_bots) >= 2:
+                unique_texts = list(dict.fromkeys(_extract_message_text(m) for m in non_empty_bots))
+                if len(unique_texts) >= 2:
+                    trailing_variants = unique_texts
+
+    return timeline, trailing_variants
+
+
+def _sorted_janitor_messages(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    timeline, _ = _resolve_janitor_timeline(raw)
+    return timeline
 
 
 def _janitor_preview_from_payload(raw: dict[str, Any]) -> dict[str, Any]:
@@ -237,8 +285,9 @@ def _janitor_title(raw: dict[str, Any]) -> str:
 
 def _janitor_messages_to_chat_messages(raw: dict[str, Any], character_id: str, persona_id: str | None, settings: Settings) -> list[ChatMessage]:
     persona_name, persona_avatar, persona_avatar_display = _resolve_persona_snapshot(settings, persona_id)
+    timeline, trailing_variants = _resolve_janitor_timeline(raw)
     mapped: list[ChatMessage] = []
-    for raw_msg in _sorted_janitor_messages(raw):
+    for raw_msg in timeline:
         content = _extract_message_text(raw_msg)
         role = "assistant" if bool(raw_msg.get("is_bot")) else "user"
         msg = ChatMessage(
@@ -253,6 +302,13 @@ def _janitor_messages_to_chat_messages(raw: dict[str, Any], character_id: str, p
             msg.senderAvatar = persona_avatar
             msg.senderAvatarDisplay = persona_avatar_display
         mapped.append(msg)
+    if trailing_variants and mapped and mapped[-1].role == "assistant":
+        last_msg = mapped[-1]
+        last_msg.greetingVariants = trailing_variants
+        if last_msg.content in trailing_variants:
+            last_msg.greetingVariantIndex = trailing_variants.index(last_msg.content)
+        else:
+            last_msg.greetingVariantIndex = len(trailing_variants) - 1
     return mapped
 
 
@@ -2283,11 +2339,10 @@ def _import_from_zip(payload: bytes, *, conflict: ChatImportConflict = "replace"
                     })
             incoming_books.append(book)
 
-        if "settings.json" in zf.namelist():
+        settings = None
+        if "settings.json" in names:
             raw_settings = json.loads(zf.read("settings.json").decode("utf-8"))
             settings = Settings.model_validate(raw_settings)
-            save_settings(settings)
-            imported.append("settings")
 
         for name in zf.namelist():
             if not name.startswith("avatars/"):
@@ -2402,6 +2457,11 @@ def _import_from_zip(payload: bytes, *, conflict: ChatImportConflict = "replace"
             from app.services.usage_ledger import rebuild_index
 
             rebuild_index()
+
+    # Apply settings only after the ZIP restore finishes, since removing presets also prunes login credentials.
+    if settings is not None:
+        save_settings(settings)
+        imported.insert(0, "settings")
     return {"imported": imported, "warnings": warnings, "chatIds": [chat.id for chat in incoming_chats.values()]}
 
 

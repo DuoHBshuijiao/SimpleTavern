@@ -206,24 +206,49 @@ function clearPendingPreview() {
 }
 
 function saveJanitorImportForm() {
+  const serialized = JSON.stringify({
+    selectedCharacterId: selectedCharacterId.value,
+    selectedPersonaId: selectedPersonaId.value,
+    openAfterImport: openAfterImport.value,
+  })
   try {
-    sessionStorage.setItem(
-      JANITOR_IMPORT_FORM_STORAGE_KEY,
-      JSON.stringify({
-        selectedPersonaId: selectedPersonaId.value,
-        openAfterImport: openAfterImport.value,
-      }),
-    )
+    sessionStorage.setItem(JANITOR_IMPORT_FORM_STORAGE_KEY, serialized)
+  } catch {
+    // ignore quota / private mode
+  }
+  try {
+    localStorage.setItem(JANITOR_IMPORT_FORM_STORAGE_KEY, serialized)
   } catch {
     // ignore quota / private mode
   }
 }
 
+function readJanitorImportFormRaw(): string | null {
+  try {
+    const fromSession = sessionStorage.getItem(JANITOR_IMPORT_FORM_STORAGE_KEY)
+    if (fromSession) return fromSession
+  } catch {
+    // ignore private mode
+  }
+  try {
+    return localStorage.getItem(JANITOR_IMPORT_FORM_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
 function restoreJanitorImportForm() {
   try {
-    const raw = sessionStorage.getItem(JANITOR_IMPORT_FORM_STORAGE_KEY)
+    const raw = readJanitorImportFormRaw()
     if (!raw) return
-    const saved = JSON.parse(raw) as { selectedPersonaId?: unknown; openAfterImport?: unknown }
+    const saved = JSON.parse(raw) as {
+      selectedCharacterId?: unknown
+      selectedPersonaId?: unknown
+      openAfterImport?: unknown
+    }
+    if (!props.preferredCharacterId && typeof saved.selectedCharacterId === 'string') {
+      selectedCharacterId.value = saved.selectedCharacterId
+    }
     if (typeof saved.selectedPersonaId === 'string') {
       selectedPersonaId.value = saved.selectedPersonaId
     }
@@ -232,14 +257,6 @@ function restoreJanitorImportForm() {
     }
   } catch {
     // ignore malformed state
-  }
-}
-
-function clearJanitorImportForm() {
-  try {
-    sessionStorage.removeItem(JANITOR_IMPORT_FORM_STORAGE_KEY)
-  } catch {
-    // ignore
   }
 }
 
@@ -260,7 +277,7 @@ watch(
   { immediate: true },
 )
 
-watch([selectedPersonaId, openAfterImport], () => {
+watch([selectedCharacterId, selectedPersonaId, openAfterImport], () => {
   if (props.show) saveJanitorImportForm()
 })
 
@@ -271,7 +288,7 @@ watch(() => props.personas, (personas) => {
 }, { immediate: true })
 
 watch([() => props.show, characterListKey, () => props.preferredCharacterId], ([visible, , preferredId]) => {
-  if (!visible) return
+  if (!visible || props.characters.length === 0) return
   if (preferredId && props.characters.some((character) => character.id === preferredId)) {
     selectedCharacterId.value = preferredId
     return
@@ -454,6 +471,7 @@ async function openJanitorLinkAndTryCapture() {
     await notifyMessage('仅支持 JanitorAI 链接。')
     return
   }
+  saveJanitorImportForm()
   parsed.searchParams.set('_st_import', '1')
   parsed.searchParams.set('_st_ts', String(Date.now()))
   parsed.searchParams.set('_st_app_base', window.location.origin)
@@ -479,6 +497,7 @@ async function openJaiCharacterUrlAndCapture() {
     await notifyMessage('仅支持 JanitorAI 链接。')
     return
   }
+  saveJanitorImportForm()
   parsed.searchParams.set('_st_char_html', '1')
   parsed.searchParams.set('_st_ts', String(Date.now()))
   parsed.searchParams.set('_st_app_base', window.location.origin)
@@ -520,7 +539,7 @@ async function confirmJanitorImport() {
       characterId,
       userPersonaId: selectedPersonaId.value || null,
     })
-    clearJanitorImportForm()
+    saveJanitorImportForm()
     emit('janitor-imported', {
       chatId: result.chat.id,
       characterId: result.chat.characterId ?? null,

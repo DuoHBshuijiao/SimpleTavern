@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod install_data;
+
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::{
     env,
@@ -216,6 +218,13 @@ fn check_destination_with_mode(
     let mut requires_empty = true;
     if let Some(installed) = installed {
         let installed = resolve_from(installed, installed)?;
+        if (same_path(&installed, &resolved) || allow_relocate)
+            && ["data", "current/data"]
+                .iter()
+                .any(|subdir| install_data::has_files(&installed.join(subdir)))
+        {
+            return Err("请先把安装目录里的 data 移到安装目录外。".into());
+        }
         if same_path(&installed, &resolved) {
             requires_empty = false;
         } else if !allow_relocate {
@@ -494,5 +503,27 @@ mod tests {
         assert_eq!(fs::read(marker).unwrap(), b"keep");
         assert!(check_destination(&profile, None, &profile).is_err());
         assert!(check_destination(&profile.join("nested"), None, &profile).is_err());
+    }
+
+    #[test]
+    fn blocks_reinstall_and_relocation_when_current_contains_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("program");
+        let profile = temp.path().join("profile");
+        fs::create_dir_all(destination.join("current/data")).unwrap();
+        assert!(check_destination(&destination, Some(&destination), &profile).is_ok());
+        let misplaced = destination.join("current/data/chat.json");
+        fs::write(&misplaced, b"{}").unwrap();
+        assert!(check_destination(&destination, Some(&destination), &profile).is_err());
+        assert!(check_destination_with_mode(
+            &temp.path().join("new"),
+            Some(&destination),
+            &profile,
+            true
+        )
+        .is_err());
+        assert_eq!(fs::read(&misplaced).unwrap(), b"{}");
+        fs::remove_file(&misplaced).unwrap();
+        assert!(check_destination(&destination, Some(&destination), &profile).is_ok());
     }
 }
